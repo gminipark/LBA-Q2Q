@@ -20,6 +20,7 @@ Interactive multimodal yes/no sub-questioning and dialogue-driven Knowledge Grap
 │   ├── kg_expansion.py     # Dialogue-driven relation extraction and episode KG expansion
 │   └── dialogue.py         # Interactive CLI binary dialogue runner and sample preview
 ├── web_app.py              # FastAPI backend for multi-turn chat sessions, GPU/memory management, and KG expansion
+├── run_web.sh              # Helper shell script to launch the FastAPI web UI
 ├── web/
 │   └── index.html          # Interactive browser UI for dialogue, representative scene frames, and KG viewer
 └── requirements-web.txt    # FastAPI & Uvicorn dependencies for web_app.py
@@ -63,7 +64,7 @@ Install web dependencies and start the server:
 ```bash
 cd 2026
 pip install -r requirements-web.txt
-python web_app.py
+bash run_web.sh
 ```
 
 Common environment variables:
