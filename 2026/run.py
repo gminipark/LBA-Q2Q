@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from dataclasses import asdict
@@ -60,6 +61,7 @@ from q2q.schemas import (
     relation_pairs,
 )
 from q2q.kb import (
+    build_prior_only_seed_kg,
     is_valid_kg_entity_name,
     sanitize_kg_episodes,
     DramaQAKnowledgeBase,
@@ -152,9 +154,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("eager", "sdpa", "flash_attention_2"),
     )
     parser.add_argument("--top-scenes", type=int, default=2)
-    parser.add_argument("--max-images", type=int, default=4)
-    parser.add_argument("--min-subquestions", type=int, default=1)
+    parser.add_argument("--max-images", type=int, default=16)
+    parser.add_argument("--min-subquestions", type=int, default=0)
     parser.add_argument("--max-subquestions", type=int, default=5)
+    parser.add_argument(
+        "--vllm-url",
+        default=None,
+        help="Optional local vLLM OpenAI-compatible server URL (e.g. http://127.0.0.1:8000).",
+    )
     parser.add_argument("--max-new-tokens", type=int, default=32768)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--top-p", type=float, default=0.95)
@@ -375,7 +382,9 @@ def main() -> int:
             entity_genders=kb.entity_genders,
             prior_kg_questions=prior_kg_questions,
             added_relations=prior_knowledge.get("added_relations", []),
+            existing_kg_relations=prior_knowledge.get("existing_kg_relations", []),
             same_question_in_kg=bool(prior_knowledge.get("same_question_already_in_kg")),
+            vllm_base_url=args.vllm_url or os.environ.get("LBA_VLLM_URL"),
         )
         prefilled_answers = (
             [value.strip() for value in args.answers.split(",") if value.strip()]

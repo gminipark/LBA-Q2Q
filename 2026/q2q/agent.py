@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from threading import Event
 from typing import Any, Sequence
@@ -40,18 +43,10 @@ class QwenSubQuestionAgent:
         entity_genders: dict[str, str] | None = None,
         prior_kg_questions: Sequence[str] = (),
         added_relations: Sequence[dict[str, str]] = (),
+        existing_kg_relations: Sequence[dict[str, str]] = (),
         same_question_in_kg: bool = False,
+        vllm_base_url: str | None = None,
     ) -> None:
-        try:
-            import torch
-            from transformers import AutoProcessor
-        except ImportError as exc:
-            raise RuntimeError(
-                "Qwen multimodal inference requires torch, transformers, "
-                "accelerate, torchvision, and pillow. "
-                f"(python={sys.executable}, error={exc})"
-            ) from exc
-
         model_name_lower = model_name.lower()
         is_qwen35 = any(
             marker in model_name_lower
@@ -64,6 +59,60 @@ class QwenSubQuestionAgent:
                 "qwen3_8",
             )
         )
+        enable_thinking = os.environ.get("LBA_ENABLE_THINKING", "1").lower() not in {
+            "0",
+            "false",
+            "no",
+        }
+        self.model_name = model_name
+        self.vllm_base_url = (
+            vllm_base_url.strip().rstrip("/")
+            if isinstance(vllm_base_url, str) and vllm_base_url.strip()
+            else None
+        )
+        self._image_data_url_cache: dict[str, str] = {}
+        self.is_qwen35 = is_qwen35
+        self.enable_thinking = enable_thinking
+        self.requires_complete_thinking = (
+            enable_thinking and (is_qwen35 or "thinking" in model_name_lower)
+        )
+        self.chat_template_kwargs = (
+            {"enable_thinking": enable_thinking} if is_qwen35 else {}
+        )
+        self.max_new_tokens = max_new_tokens
+        self.temperature = temperature
+        self.top_p = top_p
+        self.top_k = top_k
+        self.original_question = original_question
+        self.reference_answer = reference_answer
+        self.entity_genders: dict[str, str] = dict(entity_genders or {})
+        self.prior_kg_questions: list[str] = list(prior_kg_questions)
+        self.added_relations: list[dict[str, str]] = list(added_relations)
+        self.existing_kg_relations: list[dict[str, str]] = list(existing_kg_relations)
+        self.same_question_in_kg: bool = bool(same_question_in_kg)
+        self.stop_event: Event | None = None
+        self.model = None
+        self.processor = None
+        self.torch = None
+
+        if self.vllm_base_url:
+            print(
+                f"[model] Using vLLM OpenAI-compatible server: {self.vllm_base_url} "
+                f"(model={model_name}, thinking={enable_thinking})",
+                flush=True,
+            )
+            return
+
+        try:
+            import torch
+            from transformers import AutoProcessor
+        except ImportError as exc:
+            raise RuntimeError(
+                "Qwen multimodal inference requires torch, transformers, "
+                "accelerate, torchvision, and pillow. "
+                f"(python={sys.executable}, error={exc})"
+            ) from exc
+
         try:
             if is_qwen35:
                 from transformers import Qwen3_5ForConditionalGeneration
@@ -132,29 +181,6 @@ class QwenSubQuestionAgent:
             processor_kwargs["cache_dir"] = str(cache_dir)
         self.processor = AutoProcessor.from_pretrained(model_name, **processor_kwargs)
         self.torch = torch
-        self.is_qwen35 = is_qwen35
-        enable_thinking = os.environ.get("LBA_ENABLE_THINKING", "1").lower() not in {
-            "0",
-            "false",
-            "no",
-        }
-        self.requires_complete_thinking = (
-            enable_thinking and (is_qwen35 or "thinking" in model_name_lower)
-        )
-        self.chat_template_kwargs = (
-            {"enable_thinking": enable_thinking} if is_qwen35 else {}
-        )
-        self.max_new_tokens = max_new_tokens
-        self.temperature = temperature
-        self.top_p = top_p
-        self.top_k = top_k
-        self.original_question = original_question
-        self.reference_answer = reference_answer
-        self.entity_genders: dict[str, str] = dict(entity_genders or {})
-        self.prior_kg_questions: list[str] = list(prior_kg_questions)
-        self.added_relations: list[dict[str, str]] = list(added_relations)
-        self.same_question_in_kg: bool = bool(same_question_in_kg)
-        self.stop_event: Event | None = None
 
     def _raise_if_cancelled(self) -> None:
         if self.stop_event is not None and self.stop_event.is_set():
@@ -183,7 +209,113 @@ class QwenSubQuestionAgent:
         self._raise_if_cancelled()
         return generated
 
+    def _encode_image_data_url(self, image_path: str) -> str:
+        cached = self._image_data_url_cache.get(image_path)
+        if cached is not None:
+            return cached
+        path = Path(image_path)
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        suffix = path.suffix.lower().lstrip(".")
+        mime = "jpeg" if suffix in ("jpg", "jpeg") else (suffix or "jpeg")
+        url = f"data:image/{mime};base64,{b64}"
+        self._image_data_url_cache[image_path] = url
+        return url
+
+    def _to_openai_messages(self, messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        converted: list[dict[str, Any]] = []
+        for msg in messages:
+            role = str(msg.get("role", "user"))
+            content = msg.get("content")
+            if isinstance(content, str):
+                converted.append({"role": role, "content": content})
+                continue
+            if isinstance(content, list):
+                parts: list[dict[str, Any]] = []
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    item_type = item.get("type")
+                    if item_type == "text":
+                        parts.append({"type": "text", "text": str(item.get("text", ""))})
+                    elif item_type == "image" and item.get("image"):
+                        parts.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": self._encode_image_data_url(str(item["image"]))
+                                },
+                            }
+                        )
+                    elif item_type == "image_url":
+                        parts.append(item)
+                if len(parts) == 1 and parts[0].get("type") == "text":
+                    converted.append({"role": role, "content": parts[0]["text"]})
+                else:
+                    converted.append({"role": role, "content": parts})
+                continue
+            converted.append({"role": role, "content": ""})
+        return converted
+
+    def _vllm_chat_completion(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        max_tokens: int,
+        temperature: float,
+        enable_thinking: bool,
+    ) -> str:
+        self._raise_if_cancelled()
+        assert self.vllm_base_url is not None
+        payload: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": self._to_openai_messages(messages),
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if temperature > 0:
+            payload["top_p"] = self.top_p
+            if self.top_k > 0:
+                payload["top_k"] = self.top_k
+        if self.is_qwen35:
+            payload["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.vllm_base_url}/v1/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=600.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+            raise RuntimeError(
+                f"vLLM server returned HTTP {exc.code}: {detail}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"Could not reach vLLM server at {self.vllm_base_url}: {exc.reason}"
+            ) from exc
+        self._raise_if_cancelled()
+        choice = data["choices"][0]
+        msg = choice.get("message") or {}
+        content = (msg.get("content") or "").strip()
+        reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
+        if reasoning and "</think>" not in content:
+            return f"{reasoning}\n</think>\n\n{content}".strip()
+        return content
+
     def generate(self, messages: Sequence[dict[str, Any]]) -> str:
+        if self.vllm_base_url:
+            vllm_max_tok = min(self.max_new_tokens, 2048 if self.enable_thinking else 512)
+            vllm_temp = self.temperature if self.enable_thinking else 0.0
+            return self._vllm_chat_completion(
+                messages,
+                max_tokens=vllm_max_tok,
+                temperature=vllm_temp,
+                enable_thinking=self.enable_thinking,
+            )
         inputs = self.processor.apply_chat_template(
             list(messages),
             tokenize=True,
@@ -238,6 +370,13 @@ class QwenSubQuestionAgent:
         max_new_tokens: int = 128,
         enable_thinking: bool = False,
     ) -> str:
+        if self.vllm_base_url:
+            return self._vllm_chat_completion(
+                [{"role": "user", "content": prompt}],
+                max_tokens=max_new_tokens,
+                temperature=0.0,
+                enable_thinking=enable_thinking,
+            )
         template_kwargs = (
             {"enable_thinking": enable_thinking} if self.is_qwen35 else {}
         )
@@ -280,6 +419,34 @@ class QwenSubQuestionAgent:
             flush=True,
         )
         reasoning = reasoning.split("</think>", 1)[0].strip()
+        if self.vllm_base_url:
+            if force_final:
+                req_text = (
+                    'Stop reasoning now and output ONLY one valid JSON object: '
+                    '{"done": true, "final_answer": "...", "evidence": ["..."]}.'
+                )
+            elif can_finish:
+                req_text = (
+                    'Stop reasoning now and output ONLY one valid JSON object: '
+                    'either {"done": true, "final_answer": "...", "evidence": ["..."]} '
+                    'or {"done": false, "sub_question": "..."}.'
+                )
+            else:
+                req_text = (
+                    'Stop reasoning now and output ONLY one valid JSON object: '
+                    '{"done": false, "sub_question": "..."}.'
+                )
+            followup = list(messages) + [
+                {"role": "assistant", "content": text_content(reasoning[-2000:] or "Reasoning complete.")},
+                {"role": "user", "content": text_content(req_text)},
+            ]
+            completed = self._vllm_chat_completion(
+                followup,
+                max_tokens=192,
+                temperature=0.0,
+                enable_thinking=False,
+            )
+            return "</think>\n\n" + completed
         if force_final:
             prefix = "{\"done\": true, \"final_answer\": \""
         elif can_finish:
@@ -437,6 +604,7 @@ class QwenSubQuestionAgent:
                 entity_genders=self.entity_genders,
                 prior_kg_questions=self.prior_kg_questions,
                 added_relations=self.added_relations,
+                existing_kg_relations=self.existing_kg_relations,
                 answers=answers,
             )
         except ValueError as exc:
@@ -494,6 +662,7 @@ class QwenSubQuestionAgent:
             entity_genders=self.entity_genders,
             prior_kg_questions=self.prior_kg_questions,
             added_relations=self.added_relations,
+            existing_kg_relations=self.existing_kg_relations,
             answers=answers,
         )
         if repaired_error and not force_final:
@@ -528,6 +697,7 @@ class QwenSubQuestionAgent:
                     entity_genders=self.entity_genders,
                     prior_kg_questions=self.prior_kg_questions,
                     added_relations=self.added_relations,
+                    existing_kg_relations=self.existing_kg_relations,
                     answers=answers,
                 )
                 if normalized_error is None:
@@ -553,6 +723,7 @@ class QwenSubQuestionAgent:
                 entity_genders=self.entity_genders,
                 prior_kg_questions=self.prior_kg_questions,
                 added_relations=self.added_relations,
+                existing_kg_relations=self.existing_kg_relations,
                 answers=answers,
             )
             if fallback_error is None:

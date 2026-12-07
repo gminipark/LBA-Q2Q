@@ -14,7 +14,9 @@ fi
 
 export LBA_HOST="${LBA_HOST:-0.0.0.0}"
 export LBA_PORT="${LBA_PORT:-7860}"
-export LBA_MODEL="${LBA_MODEL:-Qwen/Qwen3.8-27B}"
+export LBA_VLLM_URL="${LBA_VLLM_URL:-http://127.0.0.1:8000}"
+export LBA_MODEL="${LBA_MODEL:-RedHatAI/Qwen3.8-27B-INT4}"
+export LBA_ENABLE_THINKING="${LBA_ENABLE_THINKING:-1}"
 export LBA_DTYPE="${LBA_DTYPE:-auto}"
 export LBA_GPU_IDLE_TIMEOUT_MINUTES="${LBA_GPU_IDLE_TIMEOUT_MINUTES:-10}"
 
@@ -23,9 +25,9 @@ if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
 fi
 
 echo "Starting DramaQA Q2Q Web UI..."
-echo "  Python : ${PYTHON_BIN}"
-echo "  URL    : http://${LBA_HOST}:${LBA_PORT}"
-echo "  Model  : ${LBA_MODEL} (dtype=${LBA_DTYPE})"
-echo "  GPUs   : ${CUDA_VISIBLE_DEVICES:-all}"
+echo "  Python   : ${PYTHON_BIN}"
+echo "  URL      : http://${LBA_HOST}:${LBA_PORT}"
+echo "  Backend  : ${LBA_VLLM_URL:+vLLM ($LBA_VLLM_URL)}${LBA_VLLM_URL:-Transformers (local)}"
+echo "  Model    : ${LBA_MODEL} (thinking=${LBA_ENABLE_THINKING})"
 
 exec "$PYTHON_BIN" web_app.py
