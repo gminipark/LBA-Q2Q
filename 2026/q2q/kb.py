@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -77,6 +78,96 @@ def is_valid_kg_entity_name(name: str) -> bool:
 
 
 
+def episode_number_from_key(episode_key: str) -> int | None:
+    match = re.search(r"(\d+)$", episode_key)
+    return int(match.group(1)) if match else None
+
+
+def _merge_episode_knowledge(
+    target: dict[str, Any], source: dict[str, Any]
+) -> None:
+    """Merge character attributes and relationships from an earlier episode."""
+    for head, info in source.items():
+        head_str = str(head)
+        if not is_valid_kg_entity_name(head_str) or not isinstance(info, dict):
+            continue
+        dst = target.setdefault(head_str, {"events": {}, "relationships": {}})
+        for attr in ("occupation", "personality"):
+            if attr in info and info[attr]:
+                dst[attr] = copy.deepcopy(info[attr])
+        src_rels = info.get("relationships")
+        if not isinstance(src_rels, dict):
+            continue
+        dst_rels = dst.setdefault("relationships", {})
+        for tail, rel_val in src_rels.items():
+            tail_str = str(tail)
+            if not is_valid_kg_entity_name(tail_str) or not isinstance(rel_val, dict):
+                continue
+            new_pairs = relation_pairs(rel_val)
+            if not new_pairs:
+                continue
+            if tail_str not in dst_rels or not isinstance(dst_rels[tail_str], dict):
+                if len(new_pairs) == 1:
+                    dst_rels[tail_str] = {
+                        "type": new_pairs[0][0],
+                        "subtype": new_pairs[0][1],
+                    }
+                else:
+                    dst_rels[tail_str] = {
+                        "type": [p[0] for p in new_pairs],
+                        "subtype": [p[1] for p in new_pairs],
+                    }
+            else:
+                merged_pairs = list(relation_pairs(dst_rels[tail_str]))
+                for pair in new_pairs:
+                    if pair not in merged_pairs:
+                        merged_pairs.append(pair)
+                if len(merged_pairs) == 1:
+                    dst_rels[tail_str] = {
+                        "type": merged_pairs[0][0],
+                        "subtype": merged_pairs[0][1],
+                    }
+                else:
+                    dst_rels[tail_str] = {
+                        "type": [p[0] for p in merged_pairs],
+                        "subtype": [p[1] for p in merged_pairs],
+                    }
+
+
+def build_prior_only_seed_kg(
+    base_episodes: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build a causal KG where each episode only starts with strictly earlier episodes' knowledge.
+
+    Current-episode base relationships and scene_knowledge are withheld so the agent
+    only sees prior-episode KG plus facts newly verified via interactive Q2Q.
+    """
+    seeded: list[dict[str, Any]] = copy.deepcopy(list(base_episodes))
+    sanitize_kg_episodes(seeded)
+
+    indexed: list[tuple[int, int, dict[str, Any]]] = []
+    for pos, ep in enumerate(seeded):
+        if not isinstance(ep, dict):
+            continue
+        ep_key = episode_key_from_id(str(ep.get("episode", "")))
+        ep_num = episode_number_from_key(ep_key)
+        indexed.append((ep_num if ep_num is not None else pos, pos, ep))
+    indexed.sort(key=lambda item: (item[0], item[1]))
+
+    cumulative_knowledge: dict[str, Any] = {}
+    for _, _, ep in indexed:
+        own_knowledge = (
+            copy.deepcopy(ep.get("episode_knowledge", {}))
+            if isinstance(ep.get("episode_knowledge"), dict)
+            else {}
+        )
+        # Assign ONLY knowledge accumulated from strictly earlier episodes.
+        ep["episode_knowledge"] = copy.deepcopy(cumulative_knowledge)
+        # Accumulate this episode's base knowledge for subsequent episodes only.
+        _merge_episode_knowledge(cumulative_knowledge, own_knowledge)
+    return seeded
+
+
 def sanitize_kg_episodes(raw_episodes: Sequence[dict[str, Any]]) -> bool:
     changed = False
     for episode in raw_episodes:
@@ -125,11 +216,13 @@ class DramaQAKnowledgeBase:
         self.expansion_log_path = expansion_log_path
         self.episodes: dict[str, dict[str, Any]] = {}
         self.base_episodes: dict[str, dict[str, Any]] = {}
+        self.seed_episodes: dict[str, dict[str, Any]] = {}
         self.scenes: dict[str, SceneRecord] = {}
         self.qa_samples: list[QASample] = []
         self.question_index: dict[str, list[str]] = defaultdict(list)
         self.entity_genders: dict[str, str] = {}
         self.added_relations_by_episode: dict[str, list[dict[str, str]]] = defaultdict(list)
+        self.all_relations_by_episode: dict[str, list[dict[str, str]]] = defaultdict(list)
         self.verified_dialogue_history: list[dict[str, Any]] = []
         self._load_kg()
         self._load_external_qa()
@@ -190,7 +283,7 @@ class DramaQAKnowledgeBase:
 
     def _infer_entity_genders(self) -> None:
         inferred: dict[str, str] = {}
-        for episode in self.episodes.values():
+        for episode in list(self.base_episodes.values()) + list(self.episodes.values()):
             knowledge = episode.get("episode_knowledge", {})
             if not isinstance(knowledge, dict):
                 continue
@@ -238,20 +331,29 @@ class DramaQAKnowledgeBase:
                 if ep_key:
                     self.base_episodes[ep_key] = ep
 
+        seed_episodes_list = build_prior_only_seed_kg(base_episodes)
+        for ep in seed_episodes_list:
+            if isinstance(ep, dict):
+                ep_key = episode_key_from_id(str(ep.get("episode", "")))
+                if ep_key:
+                    self.seed_episodes[ep_key] = ep
+
         active_path = (
             self.expanded_kg_path
             if self.expanded_kg_path is not None and self.expanded_kg_path.exists()
-            else self.kg_path
+            else None
         )
-        raw_episodes = load_json(active_path)
-        if not isinstance(raw_episodes, list):
-            raise ValueError(f"KG root must be a list: {active_path}")
-
-        if sanitize_kg_episodes(raw_episodes) and active_path == self.expanded_kg_path:
-            try:
-                write_json_atomic(active_path, raw_episodes)
-            except OSError:
-                pass
+        if active_path is not None:
+            raw_episodes = load_json(active_path)
+            if not isinstance(raw_episodes, list):
+                raise ValueError(f"KG root must be a list: {active_path}")
+            if sanitize_kg_episodes(raw_episodes):
+                try:
+                    write_json_atomic(active_path, raw_episodes)
+                except OSError:
+                    pass
+        else:
+            raw_episodes = copy.deepcopy(seed_episodes_list)
 
         for episode in raw_episodes:
             if not isinstance(episode, dict):
@@ -262,11 +364,22 @@ class DramaQAKnowledgeBase:
                 continue
             self.episodes[episode_key] = episode
 
-            base_ep = self.base_episodes.get(episode_key)
-            if base_ep is not None:
-                base_edges = self._collect_episode_edge_set(base_ep)
-                current_edges = self._collect_episode_edge_set(episode)
-                for head, r_type, r_sub, tail in sorted(current_edges - base_edges):
+            current_edges = self._collect_episode_edge_set(episode)
+            for head, r_type, r_sub, tail in sorted(current_edges):
+                self.all_relations_by_episode[episode_key].append(
+                    {
+                        "head": head,
+                        "type": r_type,
+                        "subtype": r_sub,
+                        "tail": tail,
+                        "fact": f"{tail} is {head}'s {r_sub} ({r_type})",
+                    }
+                )
+
+            seed_ep = self.seed_episodes.get(episode_key)
+            if seed_ep is not None:
+                seed_edges = self._collect_episode_edge_set(seed_ep)
+                for head, r_type, r_sub, tail in sorted(current_edges - seed_edges):
                     self.added_relations_by_episode[episode_key].append(
                         {
                             "head": head,
@@ -599,12 +712,14 @@ class DramaQAKnowledgeBase:
             if is_valid_kg_entity_name(str(entity))
             and str(entity).lower() in question_lower
         }
-        for scene_id in scene_ids:
-            scene = self.scenes.get(scene_id)
-            if scene:
-                for entity in scene.knowledge:
-                    if is_valid_kg_entity_name(str(entity)):
-                        selected_entities.add(str(entity))
+        # Do NOT pull hidden current-episode scene entities; rely strictly on
+        # entities mentioned in the question plus 1-hop neighbors in prior/expanded KG.
+        if not selected_entities:
+            selected_entities = {
+                str(entity)
+                for entity in knowledge
+                if is_valid_kg_entity_name(str(entity))
+            }
 
         # Expand seed entities via 1-hop graph relationships (outgoing and incoming).
         seed_entities = set(selected_entities)
@@ -689,6 +804,7 @@ class DramaQAKnowledgeBase:
                         relevant_entities.add(entity_str)
 
         added_relations: list[dict[str, str]] = []
+        existing_kg_relations: list[dict[str, str]] = []
         for ep_key in episode_keys:
             for rel in self.added_relations_by_episode.get(ep_key, []):
                 if (
@@ -697,6 +813,13 @@ class DramaQAKnowledgeBase:
                     or not relevant_entities
                 ):
                     added_relations.append(rel)
+            for rel in self.all_relations_by_episode.get(ep_key, []):
+                if (
+                    rel["head"] in relevant_entities
+                    or rel["tail"] in relevant_entities
+                    or not relevant_entities
+                ):
+                    existing_kg_relations.append(rel)
 
         verified_subquestions: list[dict[str, Any]] = []
         seen_subq: set[str] = set()
@@ -781,6 +904,7 @@ class DramaQAKnowledgeBase:
             "same_question_already_in_kg": same_question_matched,
             "cached_final_answer": cached_final_answer,
             "added_relations": added_relations,
+            "existing_kg_relations": existing_kg_relations,
             "verified_subquestions": verified_subquestions,
         }
 
@@ -798,8 +922,9 @@ class DramaQAKnowledgeBase:
             scene_payloads.append(
                 {
                     "scene_id": record.scene_id,
-                    "scene_knowledge": self._filtered_scene_knowledge(
-                        record, question, selected_shot_ids
+                    "scene_knowledge_note": (
+                        "Current-episode scene_knowledge is withheld; rely on the "
+                        "video frames and prior-episode KG."
                     ),
                 }
             )
@@ -815,11 +940,27 @@ class DramaQAKnowledgeBase:
                     }
                 )
                 continue
+            cur_num = episode_number_from_key(episode_key)
+            prior_eps = sorted(
+                k
+                for k in self.base_episodes
+                if (
+                    episode_number_from_key(k) is not None
+                    and cur_num is not None
+                    and episode_number_from_key(k) < cur_num
+                )
+            )
+            rel_knowledge = self._filtered_episode_knowledge(
+                episode, scene_ids, question
+            )
             ep_entry: dict[str, Any] = {
                 "episode": episode.get("episode", episode_key),
-                "relevant_entity_knowledge": self._filtered_episode_knowledge(
-                    episode, scene_ids, question
+                "kg_scope": (
+                    f"prior_episodes_only ({', '.join(prior_eps)}) + newly expanded relations"
+                    if prior_eps
+                    else "no_prior_episode_kg (cold start; newly expanded relations only)"
                 ),
+                "relevant_entity_knowledge": rel_knowledge,
             }
             if self.added_relations_by_episode.get(episode_key):
                 ep_entry["expanded_kg_relations"] = self.added_relations_by_episode[
@@ -831,11 +972,11 @@ class DramaQAKnowledgeBase:
         payload: dict[str, Any] = {
             "kg_schema_note": (
                 "Always check each character's 'gender', 'occupation', 'personality', "
-                "'relationship_facts', and 'scene_knowledge' before generating a "
-                "sub-question. In relationships, 'X is Y's <subtype>' states X's role "
-                "to Y (e.g. 'Haeyoung1 is Dokyung's girlfriend' means Dokyung is male "
-                "and Haeyoung1 is female). Never misgender a character or ask a "
-                "sub-question whose answer is already verified in the KG."
+                "and 'relationship_facts' before generating a sub-question. In "
+                "relationships, 'X is Y's <subtype>' states X's role to Y (e.g. "
+                "'Bella is Alex's girlfriend' means Alex is male and Bella is female). "
+                "Never misgender a character or ask a sub-question whose answer is "
+                "already verified in the KG."
             ),
             "selected_scenes": scene_payloads,
             "episode_context": episode_payloads,

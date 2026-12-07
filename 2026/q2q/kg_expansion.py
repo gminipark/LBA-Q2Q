@@ -11,7 +11,11 @@ from typing import Any, Sequence
 
 from q2q.agent import QwenSubQuestionAgent
 from q2q.config import KNOWN_CHARACTER_GENDERS
-from q2q.kb import is_valid_kg_entity_name, sanitize_kg_episodes
+from q2q.kb import (
+    build_prior_only_seed_kg,
+    is_valid_kg_entity_name,
+    sanitize_kg_episodes,
+)
 from q2q.schemas import (
     GenerationCancelled,
     episode_key_from_id,
@@ -124,12 +128,13 @@ Existing Type candidates:
 {type_text or "- none"}
 
 Instructions:
-1. Extract the character-to-character relationship asserted by the confirmed yes/no exchange.
-2. Head and Tail MUST be canonical named characters (e.g., Dokyung, Haeyoung1, Haeyoung2), NEVER descriptive phrases like "the woman", "the woman he meets", or "the unnamed person".
-3. If the sub-question uses an indirect reference (such as "the woman whom Dokyung meets", "the woman he meets", "the person", "he", "she"), resolve it to the canonical character name using the Original question and Final answer above.
-4. Preserve direction Head -> Tail.
-5. Prefer an exact existing Type string when semantically appropriate; otherwise create one concise broad Type (e.g., work, social, romantic, family).
-6. If the sub-question is purely about an object, solo action, or location with no character-to-character relationship, return null for all fields.
+1. Extract a character-to-character relationship ONLY IF the Sub-question ITSELF explicitly asks about and confirms a social, family, romantic, professional, friendship, or adversarial relationship between two characters.
+2. Do NOT infer or guess a relationship from the Original question or Final answer alone if the Sub-question is about an object (e.g., lamp, phone, shoes), a location, a physical gesture or action (e.g., walking, putting a hand on a shoulder, calling, smiling), or an emotion/dialogue topic. In ALL such cases, return {{"head": null, "type": null, "tail": null}}.
+3. Never hallucinate family or romantic labels (such as sister, brother, girlfriend, boyfriend) unless that exact relationship is explicitly asserted by the Sub-question itself.
+4. Head and Tail MUST be canonical named characters (e.g., Alex, Bella, Clara), NEVER descriptive phrases like "the woman", "the woman he meets", or "the unnamed person".
+5. If the Sub-question uses an indirect reference (such as "the woman whom Alex meets", "the person", "he", "she") while explicitly asserting a relationship, resolve it to the canonical character name using the Original question and Final answer above.
+6. Preserve direction Head -> Tail.
+7. Prefer an exact existing Type string when semantically appropriate; otherwise create one concise broad Type (e.g., work, social, romantic, family).
 
 Return only one JSON object:
 {{"head": "...", "type": "...", "tail": "..."}}
@@ -384,25 +389,35 @@ def expand_kg_from_dialogue(
     original_question: str = "",
     final_answer: str = "",
 ) -> list[dict[str, Any]]:
-    working_source = (
-        expanded_kg_path if expanded_kg_path.exists() else source_kg_path
-    )
     base_kg_data = load_json(source_kg_path)
     if not isinstance(base_kg_data, list):
         raise ValueError(f"KG root must be a list: {source_kg_path}")
-    kg_data = load_json(working_source)
-    if not isinstance(kg_data, list):
-        raise ValueError(f"KG root must be a list: {working_source}")
+    seed_kg_data = build_prior_only_seed_kg(base_kg_data)
+    if expanded_kg_path.exists():
+        kg_data = load_json(expanded_kg_path)
+        if not isinstance(kg_data, list):
+            raise ValueError(f"KG root must be a list: {expanded_kg_path}")
+    else:
+        kg_data = seed_kg_data
     sanitize_kg_episodes(kg_data)
-    baseline_signature = kg_graph_signature(base_kg_data)
-    type_subtype_map = build_type_subtype_map(kg_data)
+    baseline_signature = kg_graph_signature(seed_kg_data)
+    type_subtype_map = build_type_subtype_map(base_kg_data)
+    for rel_type, subs in build_type_subtype_map(kg_data).items():
+        merged = type_subtype_map.setdefault(rel_type, [])
+        for s in subs:
+            if s not in merged:
+                merged.append(s)
+        merged.sort()
     target_episode = find_target_episode(kg_data, episode_id)
     known_entities_set: set[str] = set()
-    ep_knowledge = target_episode.get("episode_knowledge", {})
-    if isinstance(ep_knowledge, dict):
-        for ent in ep_knowledge:
-            if is_valid_kg_entity_name(str(ent)):
-                known_entities_set.add(str(ent))
+    for ep_src in list(base_kg_data) + [target_episode]:
+        if not isinstance(ep_src, dict):
+            continue
+        ep_knowledge = ep_src.get("episode_knowledge", {})
+        if isinstance(ep_knowledge, dict):
+            for ent in ep_knowledge:
+                if is_valid_kg_entity_name(str(ent)):
+                    known_entities_set.add(str(ent))
     for scene_wrapper in target_episode.get("scene_level", []):
         if isinstance(scene_wrapper, dict):
             for payload in scene_wrapper.values():
