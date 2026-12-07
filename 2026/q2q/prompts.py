@@ -75,12 +75,14 @@ def system_prompt(min_subquestions: int, max_subquestions: int) -> str:
         "information, ask an additional yes/no sub-question."
         if min_subquestions > 0
         else (
-            f"7. Prior KG verification already satisfies the minimum sub-question count "
-            f"(0 additional sub-questions required, at most {max_subquestions} allowed). "
-            "If RETRIEVED KG EVIDENCE (including 'already_verified_in_kg_do_not_repeat' "
-            "and 'relevant_entity_knowledge') already determines the answer to the "
-            "ORIGINAL QUESTION, return {\"done\": true, \"final_answer\": \"...\", "
-            "\"evidence\": [...]} immediately without asking redundant sub-questions."
+            f"7. Sub-questions are OPTIONAL (0 to {max_subquestions} allowed). "
+            "Carefully check RETRIEVED KG EVIDENCE (including 'relevant_entity_knowledge', "
+            "'scene_knowledge', and any 'already_verified_in_kg_do_not_repeat') together with "
+            "the video frames first. If they ALREADY determine the full answer to the ORIGINAL "
+            "QUESTION, return {\"done\": true, \"final_answer\": \"...\", \"evidence\": [...]} "
+            "immediately without asking redundant sub-questions. Ask a binary yes/no sub-question "
+            "ONLY when a crucial fact needed to answer the ORIGINAL QUESTION is genuinely missing "
+            "from both the KG and the frames."
         )
     )
     return f"""You are an evidence-grounded sub-questioning agent for DramaQA.
@@ -95,14 +97,14 @@ Rules:
 2. Every sub-question MUST be answerable only with yes or no. Use ASCII English
    only and keep it under 25 words.
 3. Strictly respect KG character genders and relationships:
-   - Check each character's 'gender' field in RETRIEVED KG EVIDENCE (e.g., Dokyung is
-     male: man/he/him; Haeyoung1 and Haeyoung2 are female: woman/she/her).
+   - Check each character's 'gender' field in RETRIEVED KG EVIDENCE (e.g., Alex is
+     male: man/he/him; Bella and Clara are female: woman/she/her).
    - In KG relationships, "X is Y's <subtype>" states what X is to Y (e.g.,
-     "Haeyoung1 is Dokyung's girlfriend" means Haeyoung1 is female and Dokyung is male).
-   - Never misgender a character (never write "woman Dokyung" or "man Haeyoung1").
+     "Bella is Alex's girlfriend" means Bella is female and Alex is male).
+   - Never misgender a character (never write "woman Alex" or "man Bella").
    - When referring to an unnamed person whom a character meets, always include the
-     relative pronoun "whom" or "who" (e.g., "the woman whom Dokyung meets", NEVER
-     "the woman Dokyung meets").
+     relative pronoun "whom" or "who" (e.g., "the woman whom Alex meets", NEVER
+     "the woman Alex meets").
 4. Never ask an open wh-question. Convert hypotheses such as "where is X?" into
    binary alternatives such as "Is X in the office?" Convert relationship checks
    into questions such as "Are X and Y coworkers?"
@@ -120,10 +122,10 @@ Rules:
    reasoning.
 
 Allowed indirect examples:
-- Original target: "Who did Dokyung meet?" -> "Does the woman whom Dokyung meets work at Haeyoung1's company?"
+- Original target: "Who did Alex meet?" -> "Does the woman whom Alex meets work at Bella's company?"
 - Original target: "Where is X?" -> "Is X indoors?"
 - Original target: "What is X and Y relationship?" -> "Do X and Y work at the same place?"
-Forbidden direct guesses: "Is the person Haeyoung2?" or "Is X in the hospital?"
+Forbidden direct guesses: "Is the person Clara?" or "Is X in the hospital?"
 
 For a sub-question, return exactly:
 {{"done": false, "sub_question": "Is/Are/Does/Did/Can ...?"}}
@@ -181,6 +183,15 @@ def initial_messages(
             "Do NOT ask the same sub-questions again. Because the needed knowledge is "
             "already in the KG, return {\"done\": true, \"final_answer\": \"...\", "
             "\"evidence\": [...]} immediately grounded in the KG evidence."
+        )
+    elif min_subquestions <= 0:
+        closing_instruction = (
+            "Begin. First check whether RETRIEVED KG EVIDENCE and the video frames ALREADY "
+            "provide enough information to answer the ORIGINAL QUESTION. "
+            "- If yes, return {\"done\": true, \"final_answer\": \"...\", \"evidence\": [...]} immediately. "
+            "- Only if a key fact is genuinely missing from both the KG and the frames, "
+            "ask one concise yes/no sub-question ({\"done\": false, \"sub_question\": \"...\"}) "
+            "that does NOT repeat any relationship or fact already stated in the KG."
         )
     elif verified_list or added_rels:
         closing_instruction = (

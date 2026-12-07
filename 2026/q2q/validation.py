@@ -276,13 +276,29 @@ def kg_entity_consistency_reason(
 
 
 
+def _relation_synonyms(r_type: str, r_sub: str) -> set[str]:
+    syns: set[str] = set(tokenize(f"{r_type} {r_sub}"))
+    if r_sub in {"colleague", "coworker", "boss", "superior", "subordinate", "employee"} or r_type in {"work", "professional"}:
+        syns.update({"colleague", "colleagues", "coworker", "coworkers", "boss", "superior", "subordinate", "employee", "supervisor"})
+    if r_sub in {"girlfriend", "boyfriend", "lover", "ex", "ex-girlfriend", "ex-boyfriend", "fiance", "fiancee", "spouse", "wife", "husband"} or r_type == "romantic":
+        syns.update({"girlfriend", "boyfriend", "romantic", "dating", "lover", "couple", "lovers", "fiance", "fiancee", "married"})
+    if r_sub in {"friend", "friends", "best friend", "acquaintance"} or r_type in {"friendship", "acquaintance"}:
+        syns.update({"friend", "friends", "friendship", "acquaintance"})
+    if r_sub in {"mother", "father", "mom", "dad", "parent", "sister", "brother", "sibling", "daughter", "son", "aunt", "uncle", "cousin"} or r_type == "family":
+        syns.update({"mother", "father", "mom", "dad", "parent", "parents", "sister", "brother", "sibling", "siblings", "daughter", "son", "family", "related", "relative", "relatives"})
+    if r_sub in {"rival", "enemy", "adversary"} or r_type == "adversarial":
+        syns.update({"rival", "rivals", "enemy", "enemies", "adversary"})
+    return syns
+
+
 def already_known_in_kg_reason(
     sub_question: str,
     prior_kg_questions: Sequence[str] = (),
     added_relations: Sequence[dict[str, str]] = (),
+    existing_kg_relations: Sequence[dict[str, str]] = (),
     can_finish_now: bool = False,
 ) -> str | None:
-    if not prior_kg_questions and not added_relations:
+    if not prior_kg_questions and not added_relations and not existing_kg_relations:
         return None
     normalized_sub = normalize_question(sub_question)
     sub_terms = meaningful_tokens(sub_question)
@@ -318,17 +334,29 @@ def already_known_in_kg_reason(
         r_sub = str(rel.get("subtype", "")).lower()
         head = str(rel.get("head", "")).lower()
         tail = str(rel.get("tail", "")).lower()
-        rel_synonyms: set[str] = set(tokenize(f"{r_type} {r_sub}"))
-        if r_sub in {"colleague", "coworker"} or r_type == "work":
-            rel_synonyms.update({"colleague", "colleagues", "coworker", "coworkers", "company", "work", "office"})
-        if r_sub in {"girlfriend", "boyfriend", "lover"} or r_type == "romantic":
-            rel_synonyms.update({"girlfriend", "boyfriend", "romantic", "dating", "lover"})
-        if r_sub in {"friend", "acquaintance"}:
-            rel_synonyms.update({"friend", "friends", "acquaintance"})
+        rel_synonyms = _relation_synonyms(r_type, r_sub)
+        if r_sub in {"colleague", "coworker"} or r_type in {"work", "professional"}:
+            rel_synonyms.update({"company", "work", "office"})
         if (head in sub_terms or tail in sub_terms) and (sub_terms & rel_synonyms):
             return (
                 f"The KG already contains the expanded relation '{rel.get('fact', '')}'. "
                 f"Do not re-ask a sub-question to verify a relation already in the KG. {finish_hint}"
+            )
+
+    for rel in existing_kg_relations:
+        r_type = str(rel.get("type", "")).lower()
+        r_sub = str(rel.get("subtype", "")).lower()
+        head = str(rel.get("head", "")).lower()
+        tail = str(rel.get("tail", "")).lower()
+        if not head or not tail:
+            continue
+        rel_synonyms = _relation_synonyms(r_type, r_sub)
+        # For base KG relations, block when both characters and their known relation
+        # type/subtype are explicitly being re-verified in the sub-question.
+        if head in sub_terms and tail in sub_terms and (sub_terms & rel_synonyms):
+            return (
+                f"The KG already states '{rel.get('fact', '')}'. "
+                f"Do not ask a sub-question to verify a relationship that is already in the KG. {finish_hint}"
             )
     return None
 
@@ -404,6 +432,7 @@ def validate_decision(
     entity_genders: dict[str, str] | None = None,
     prior_kg_questions: Sequence[str] = (),
     added_relations: Sequence[dict[str, str]] = (),
+    existing_kg_relations: Sequence[dict[str, str]] = (),
     answers: Sequence[str] = (),
 ) -> str | None:
     if force_final:
@@ -447,6 +476,7 @@ def validate_decision(
         decision.sub_question,
         prior_kg_questions=prior_kg_questions,
         added_relations=added_relations,
+        existing_kg_relations=existing_kg_relations,
         can_finish_now=(
             len(asked_questions) >= min_subquestions
             and ("Yes" in answers or not answers)
