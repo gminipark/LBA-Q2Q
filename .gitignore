@@ -11,6 +11,7 @@ __pycache__/
 *.pickle
 *.pkl
 2026/AnotherMissOh_images/
+2026/AnotherMissOh_script.json
 2026/DramaQA-*/
 2026/output/
 2025/ICQA/No-FT/data/
