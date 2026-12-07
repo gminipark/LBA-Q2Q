@@ -132,44 +132,65 @@ def write_kg_visualization_html(
 button{border:1px solid var(--line);background:white;border-radius:9px;padding:7px 10px;font-weight:700;color:var(--ink);cursor:pointer}
 button.active{background:var(--green);border-color:var(--green);color:white}#network{height:820px;background:white}
 </style></head><body>
-<div id="toolbar"><div id="info">Loading KG comparison...</div><div class="legend"><span class="key"><i class="line"></i>기존 edge</span><span class="key"><i class="line new"></i>이번에 추가</span></div><button id="showAll" class="active">전체</button><button id="showAdded">추가 edge만</button><button id="relayout">레이아웃 다시 계산</button></div>
+<div id="toolbar"><div id="info">Loading KG comparison...</div><label style="font-size:12px;font-weight:700;color:var(--muted)">Episode <select id="episodeSelect" style="margin-left:4px;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-weight:700;background:white"></select></label><div class="legend"><span class="key"><i class="line"></i>기존 edge</span><span class="key"><i class="line new"></i>이번에 추가</span></div><button id="showAll" class="active">전체</button><button id="showAdded">추가 edge만</button><button id="relayout">레이아웃 다시 계산</button></div>
+<div id="emptyState" style="display:none;padding:64px 20px;text-align:center;color:var(--muted);font-size:14px;font-weight:600;background:white"></div>
 <div id="network"></div>
 <script>
-const KG_URL=__KG_URL__; const baselineNodeIds=new Set(__BASELINE_NODES__); const baselineEdgeIds=new Set(__BASELINE_EDGES__);
+const KG_URL=__KG_URL__; const baselineEdgeIds=new Set(__BASELINE_EDGES__);
+const urlParams=new URLSearchParams(window.location.search);
+let selectedEpisode=urlParams.get("episode")||"";
 const nodes=new vis.DataSet([]); const edges=new vis.DataSet([]);
 const network=new vis.Network(document.getElementById("network"),{nodes:nodes,edges:edges},{
-  edges:{arrows:{to:{enabled:true}},font:{align:"middle",size:11}},
+  edges:{arrows:{to:{enabled:true}},font:{align:"middle",size:11},smooth:{type:"dynamic"}},
   nodes:{shape:"dot",font:{size:13}},
   physics:{enabled:true,solver:"forceAtlas2Based",stabilization:{enabled:true,iterations:450}},
   interaction:{hover:true,navigationButtons:true,keyboard:true}
 });
-let allNodes=[]; let allEdges=[]; let mode="all"; let lastPayload=null;
+let allNodes=[]; let allEdges=[]; let mode="all"; let lastPayload=null; let latestData=[];
 let freezeTimer=null;
 function asArray(value){return Array.isArray(value)?value:(value===undefined||value===null?[]:[value]);}
-function collect(data){
+function episodeShortKey(epId){return String(epId||"").split("_")[0];}
+function matchEpisode(epId, target){
+  if(!target)return false;
+  return epId===target||episodeShortKey(epId)===episodeShortKey(target);
+}
+function baselineForEpisode(epId){
+  const bNodes=new Set(); const bEdges=new Set();
+  for(const raw of baselineEdgeIds){
+    const parts=raw.split("|");
+    if(parts.length>=5 && matchEpisode(parts[0], epId)){
+      bEdges.add(raw); bNodes.add(parts[1]); bNodes.add(parts[4]);
+    }
+  }
+  return {bNodes, bEdges};
+}
+function collectEpisode(episode){
   const nodeIds=new Set(); const edgeMap=new Map();
-  for(const episode of data){
-    const episodeId=String(episode.episode||""); const knowledge=episode.episode_knowledge||{};
-    for(const [head,info] of Object.entries(knowledge)){
-      nodeIds.add(head);
-      for(const [tail,rel] of Object.entries(info.relationships||{})){
-        nodeIds.add(tail); const types=asArray(rel.type); const subtypes=asArray(rel.subtype);
-        for(let i=0;i<Math.min(types.length,subtypes.length);i++){
-          const id=[episodeId,head,types[i],subtypes[i],tail].join("|");
-          edgeMap.set(id,{id:id,from:head,to:tail,label:String(subtypes[i]),relationType:String(types[i]),episode:episodeId});
+  if(!episode)return {nodeIds, edgeMap};
+  const episodeId=String(episode.episode||""); const knowledge=episode.episode_knowledge||{};
+  for(const [head,info] of Object.entries(knowledge)){
+    nodeIds.add(head);
+    for(const [tail,rel] of Object.entries(info.relationships||{})){
+      nodeIds.add(tail); const types=asArray(rel.type); const subtypes=asArray(rel.subtype);
+      for(let i=0;i<Math.min(types.length,subtypes.length);i++){
+        const dedupKey=[head,types[i],subtypes[i],tail].join("|");
+        const fullId=[episodeId,head,types[i],subtypes[i],tail].join("|");
+        if(!edgeMap.has(dedupKey)){
+          edgeMap.set(dedupKey,{id:fullId,from:head,to:tail,label:String(subtypes[i]),relationType:String(types[i]),episode:episodeId});
         }
       }
     }
   }
-  return {nodeIds:nodeIds,edgeMap:edgeMap};
+  return {nodeIds, edgeMap};
 }
 function freezeLayout(){
   clearTimeout(freezeTimer);
   network.setOptions({physics:{enabled:false}});
-  network.fit({animation:{duration:250,easingFunction:"easeInOutQuad"}});
+  if(nodes.length>0) network.fit({animation:{duration:250,easingFunction:"easeInOutQuad"}});
 }
 function settleAndFreeze(){
   clearTimeout(freezeTimer);
+  if(nodes.length===0)return;
   network.setOptions({physics:{enabled:true,solver:"forceAtlas2Based",stabilization:{enabled:true,iterations:450}}});
   network.stabilize(450);
   freezeTimer=setTimeout(freezeLayout,2000);
@@ -178,22 +199,52 @@ function applyMode(){
   const visibleEdges=mode==="added"?allEdges.filter((edge)=>edge.added):allEdges;
   const connected=new Set(); visibleEdges.forEach((edge)=>{connected.add(edge.from);connected.add(edge.to);});
   const visibleNodes=mode==="added"?allNodes.filter((node)=>connected.has(node.id)):allNodes;
-  nodes.clear();edges.clear();nodes.add(visibleNodes);edges.add(visibleEdges);settleAndFreeze();
+  const emptyEl=document.getElementById("emptyState");
+  const netEl=document.getElementById("network");
+  if(visibleNodes.length===0 && visibleEdges.length===0){
+    nodes.clear(); edges.clear();
+    netEl.style.display="none";
+    emptyEl.style.display="block";
+    emptyEl.textContent=mode==="added"
+      ? (episodeShortKey(selectedEpisode)+" 에피소드에서 이번에 새로 추가된 edge가 아직 없습니다.")
+      : (episodeShortKey(selectedEpisode)+" 에피소드는 초기 가시 엣지가 없습니다 (이전 에피소드 KG 없음). 대화를 통해 새 관계가 추가되면 여기에 표시됩니다.");
+  }else{
+    emptyEl.style.display="none";
+    netEl.style.display="block";
+    nodes.clear();edges.clear();nodes.add(visibleNodes);edges.add(visibleEdges);settleAndFreeze();
+  }
   document.getElementById("showAll").classList.toggle("active",mode==="all");
   document.getElementById("showAdded").classList.toggle("active",mode==="added");
 }
+function syncEpisodeSelector(data){
+  const sel=document.getElementById("episodeSelect");
+  const epIds=data.map((ep)=>String(ep.episode||"")).filter(Boolean);
+  const currentOptions=Array.from(sel.options).map((o)=>o.value);
+  if(JSON.stringify(currentOptions)!==JSON.stringify(epIds)){
+    sel.innerHTML=epIds.map((id)=>`<option value="${id}">${episodeShortKey(id)}</option>`).join("");
+  }
+  const matched=epIds.find((id)=>matchEpisode(id, selectedEpisode));
+  selectedEpisode=matched||epIds[0]||"";
+  sel.value=selectedEpisode;
+}
 function buildComparison(currentData){
-  const current=collect(currentData);
+  latestData=currentData||[];
+  syncEpisodeSelector(latestData);
+  const targetEp=latestData.find((ep)=>matchEpisode(String(ep.episode||""), selectedEpisode));
+  const epId=targetEp?String(targetEp.episode||""):selectedEpisode;
+  const {bNodes, bEdges}=baselineForEpisode(epId);
+  const current=collectEpisode(targetEp);
   allNodes=Array.from(current.nodeIds).map((id)=>{
-    const added=!baselineNodeIds.has(id); return {id:id,label:id,title:(added?"이번에 추가된 인물: ":"Character: ")+id,color:added?{background:"#ffd7c7",border:"#ef6f3c"}:{background:"#dcebdc",border:"#4f7961"}};
+    const added=!bNodes.has(id); return {id:id,label:id,title:(added?"이번에 추가된 인물: ":"Character: ")+id,color:added?{background:"#ffd7c7",border:"#ef6f3c"}:{background:"#dcebdc",border:"#4f7961"}};
   });
   allEdges=Array.from(current.edgeMap.values()).map((edge)=>{
-    const added=!baselineEdgeIds.has(edge.id); return {...edge,added:added,title:(added?"[이번에 추가] ":"[기존] ")+"Episode: "+edge.episode+" | Type: "+edge.relationType,color:{color:added?"#ef6f3c":"#9ba59e",highlight:added?"#d94f1d":"#57645c"},width:added?5:1.2,arrows:"to"};
+    const added=!bEdges.has(edge.id); return {...edge,added:added,title:(added?"[이번에 추가] ":"[기존] ")+"Episode: "+edge.episode+" | Type: "+edge.relationType,color:{color:added?"#ef6f3c":"#9ba59e",highlight:added?"#d94f1d":"#57645c"},width:added?5:1.2,arrows:"to"};
   });
   const addedCount=allEdges.filter((edge)=>edge.added).length;
-  document.getElementById("info").textContent="Nodes: "+allNodes.length+" | 기존 edges: "+baselineEdgeIds.size+" | 현재 edges: "+allEdges.length+" | 이번에 추가: "+addedCount;
+  document.getElementById("info").textContent=episodeShortKey(epId)+" | Nodes: "+allNodes.length+" | 기존 edges: "+bEdges.size+" | 현재 edges: "+allEdges.length+" | 이번에 추가: "+addedCount;
   applyMode();
 }
+document.getElementById("episodeSelect").onchange=(e)=>{selectedEpisode=e.target.value;buildComparison(latestData);};
 async function fetchJson(url){if(!url)return [];const response=await fetch(url+"?timestamp="+Date.now());if(!response.ok)throw new Error("HTTP "+response.status+" for "+url);return response.json();}
 async function loadGraph(){
   try{
@@ -207,8 +258,6 @@ document.getElementById("relayout").onclick=settleAndFreeze;
 loadGraph();setInterval(loadGraph,5000);
 </script></body></html>
     """.replace("__KG_URL__", json.dumps(relative_path)).replace(
-        "__BASELINE_NODES__", json.dumps(baseline_signature["nodes"])
-    ).replace(
         "__BASELINE_EDGES__", json.dumps(baseline_signature["edges"])
     )
     output_path.write_text(html, encoding="utf-8")
