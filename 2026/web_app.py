@@ -12,6 +12,8 @@ import os
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
 from contextlib import asynccontextmanager
@@ -48,10 +50,14 @@ TRANSCRIPT_CSV_PATH = OUTPUT_DIR / "input_example.csv"
 EXPANSION_LOG_PATH = OUTPUT_DIR / "kg_expansion_log.json"
 VISUALIZATION_PATH = OUTPUT_DIR / "visualization" / "expanded_kg.html"
 
-MODEL_NAME = os.environ.get("LBA_MODEL", pipeline.DEFAULT_MODEL)
+VLLM_BASE_URL = (os.environ.get("LBA_VLLM_URL") or "").strip().rstrip("/") or None
+MODEL_NAME = os.environ.get(
+    "LBA_MODEL",
+    "RedHatAI/Qwen3.8-27B-INT4" if VLLM_BASE_URL else pipeline.DEFAULT_MODEL,
+)
 MODEL_DTYPE = os.environ.get("LBA_DTYPE", "auto")
-MODEL_MAX_NEW_TOKENS = int(os.environ.get("LBA_MAX_NEW_TOKENS", "32768"))
-MODEL_TEMPERATURE = float(os.environ.get("LBA_TEMPERATURE", "1.0"))
+MODEL_MAX_NEW_TOKENS = int(os.environ.get("LBA_MAX_NEW_TOKENS", "2048" if VLLM_BASE_URL else "32768"))
+MODEL_TEMPERATURE = float(os.environ.get("LBA_TEMPERATURE", "0.6" if VLLM_BASE_URL else "1.0"))
 MODEL_TOP_P = float(os.environ.get("LBA_TOP_P", "0.95"))
 MODEL_TOP_K = int(os.environ.get("LBA_TOP_K", "20"))
 MODEL_ATTN = os.environ.get("LBA_ATTN_IMPLEMENTATION") or None
@@ -90,8 +96,8 @@ class CreateSessionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     vid: str | None = Field(default=None, max_length=1000)
     top_scenes: int = Field(default=2, ge=1, le=10)
-    max_images: int = Field(default=4, ge=0, le=12)
-    min_subquestions: int = Field(default=1, ge=0, le=10)
+    max_images: int = Field(default=16, ge=0, le=16)
+    min_subquestions: int = Field(default=0, ge=0, le=10)
     max_subquestions: int = Field(default=5, ge=1, le=10)
     gpu_ids: str | None = Field(default=None, max_length=100)
     max_gpu_memory_gib: float | None = Field(default=None, ge=1, le=1024)
@@ -120,6 +126,7 @@ class WebDialogueSession:
     entity_genders: dict[str, str] = field(default_factory=dict)
     prior_kg_questions: list[str] = field(default_factory=list)
     added_relations: list[dict[str, str]] = field(default_factory=list)
+    existing_kg_relations: list[dict[str, str]] = field(default_factory=list)
     same_question_in_kg: bool = False
     created_at: float = field(default_factory=time.time)
     status: str = "prepared"
@@ -159,6 +166,7 @@ class ModelManager:
         entity_genders: dict[str, str] | None = None,
         prior_kg_questions: list[str] | None = None,
         added_relations: list[dict[str, str]] | None = None,
+        existing_kg_relations: list[dict[str, str]] | None = None,
         same_question_in_kg: bool = False,
     ) -> pipeline.QwenSubQuestionAgent:
         if self.agent is None:
@@ -179,13 +187,16 @@ class ModelManager:
                 entity_genders=entity_genders,
                 prior_kg_questions=prior_kg_questions or (),
                 added_relations=added_relations or (),
+                existing_kg_relations=existing_kg_relations or (),
                 same_question_in_kg=same_question_in_kg,
+                vllm_base_url=VLLM_BASE_URL,
             )
         self.agent.original_question = question
         self.agent.reference_answer = reference_answer
         self.agent.entity_genders = dict(entity_genders or {})
         self.agent.prior_kg_questions = list(prior_kg_questions or ())
         self.agent.added_relations = list(added_relations or ())
+        self.agent.existing_kg_relations = list(existing_kg_relations or ())
         self.agent.same_question_in_kg = bool(same_question_in_kg)
         self.mark_used()
         return self.agent
@@ -266,6 +277,7 @@ def public_outputs(session: WebDialogueSession) -> dict[str, str] | None:
 def session_payload(
     session: WebDialogueSession, *, include_context: bool = False
 ) -> dict[str, Any]:
+    cfg = model_config_payload()
     payload: dict[str, Any] = {
         "session_id": session.session_id,
         "question": session.question,
@@ -274,10 +286,13 @@ def session_payload(
         "scene_ids": [record.scene_id for record in session.records],
         "images": [
             {
+                "order": index + 1,
                 "scene_id": scene_id,
+                "shot_id": path.parent.name,
+                "frame_name": path.name,
                 "url": f"/api/sessions/{session.session_id}/images/{index}",
             }
-            for index, (scene_id, _) in enumerate(session.images)
+            for index, (scene_id, path) in enumerate(session.images)
         ],
         "current_sub_question": session.current_sub_question,
         "dialogue": list(session.transcript),
@@ -293,9 +308,9 @@ def session_payload(
         "kg_expansion_error": session.expansion_error,
         "cancel_requested": session.cancel_requested,
         "kg_expansion_outputs": public_outputs(session),
-        "model": MODEL_NAME,
-        "model_loaded": MODEL_MANAGER.loaded,
-        "model_config": model_config_payload(),
+        "model": cfg.get("vllm_served_model") or MODEL_NAME,
+        "model_loaded": bool(cfg["vllm_ready"]) if VLLM_BASE_URL else MODEL_MANAGER.loaded,
+        "model_config": cfg,
     }
     if include_context:
         try:
@@ -305,6 +320,21 @@ def session_payload(
     return payload
 
 
+def vllm_server_status() -> tuple[bool, str | None]:
+    if not VLLM_BASE_URL:
+        return False, None
+    try:
+        with urllib.request.urlopen(f"{VLLM_BASE_URL}/v1/models", timeout=1.5) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = data.get("data") or []
+                served = models[0].get("id") if models and isinstance(models[0], dict) else MODEL_NAME
+                return True, str(served)
+    except Exception:
+        return False, None
+    return False, None
+
+
 def model_for(session: WebDialogueSession) -> pipeline.QwenSubQuestionAgent:
     return MODEL_MANAGER.get(
         session.question,
@@ -312,6 +342,7 @@ def model_for(session: WebDialogueSession) -> pipeline.QwenSubQuestionAgent:
         entity_genders=session.entity_genders,
         prior_kg_questions=session.prior_kg_questions,
         added_relations=session.added_relations,
+        existing_kg_relations=session.existing_kg_relations,
         same_question_in_kg=session.same_question_in_kg,
     )
 
@@ -346,7 +377,12 @@ class SessionAgentContext:
 
 
 def model_config_payload() -> dict[str, Any]:
+    vllm_ready, vllm_served_model = vllm_server_status()
     return {
+        "backend": "vllm" if VLLM_BASE_URL else "transformers",
+        "vllm_url": VLLM_BASE_URL,
+        "vllm_ready": vllm_ready,
+        "vllm_served_model": vllm_served_model,
         "gpu_ids": RUNTIME_GPU_IDS,
         "max_gpu_memory_gib": RUNTIME_MAX_GPU_MEMORY_GIB,
         "max_cpu_memory_gib": RUNTIME_MAX_CPU_MEMORY_GIB,
@@ -354,7 +390,7 @@ def model_config_payload() -> dict[str, Any]:
         "last_used_at": MODEL_MANAGER.last_used_at,
         "last_unloaded_at": MODEL_MANAGER.last_unloaded_at,
         "last_unload_reason": MODEL_MANAGER.last_unload_reason,
-        "locked": MODEL_MANAGER.loaded,
+        "locked": bool(VLLM_BASE_URL) or MODEL_MANAGER.loaded,
     }
 
 
@@ -480,11 +516,11 @@ def reset_expanded_kg_outputs() -> None:
             if KG_PATH.exists():
                 base_data = pipeline.load_json(KG_PATH)
                 if isinstance(base_data, list):
-                    pipeline.sanitize_kg_episodes(base_data)
-                    pipeline.write_json_atomic(EXPANDED_KG_PATH, base_data)
+                    seed_data = pipeline.build_prior_only_seed_kg(base_data)
+                    pipeline.write_json_atomic(EXPANDED_KG_PATH, seed_data)
                     type_map = pipeline.build_type_subtype_map(base_data)
                     pipeline.write_json_atomic(TYPE_SUBTYPE_MAP_PATH, type_map)
-                    baseline_sig = pipeline.kg_graph_signature(base_data)
+                    baseline_sig = pipeline.kg_graph_signature(seed_data)
                     pipeline.write_kg_visualization_html(
                         EXPANDED_KG_PATH, VISUALIZATION_PATH, baseline_sig
                     )
@@ -537,11 +573,12 @@ def index() -> FileResponse:
 def health() -> dict[str, Any]:
     with SESSIONS_LOCK:
         session_count = len(SESSIONS)
+    cfg = model_config_payload()
     return {
         "ok": True,
-        "model": MODEL_NAME,
-        "model_loaded": MODEL_MANAGER.loaded,
-        "model_config": model_config_payload(),
+        "model": cfg.get("vllm_served_model") or MODEL_NAME,
+        "model_loaded": bool(cfg["vllm_ready"]) if VLLM_BASE_URL else MODEL_MANAGER.loaded,
+        "model_config": cfg,
         "knowledge_base_loaded": KNOWLEDGE_BASE is not None,
         "sessions": session_count,
     }
@@ -606,15 +643,138 @@ def sample() -> dict[str, str]:
     return {"question": pipeline.SAMPLE_QUESTION}
 
 
+@app.get("/api/questions")
+def list_questions() -> dict[str, Any]:
+    kb = get_knowledge_base()
+    seen: set[str] = set()
+    items: list[dict[str, Any]] = []
+    # Prioritize Test KG embedded questions (Ep16-18) so KG context + expansion work cleanly.
+    for qa in kb.qa_samples:
+        if not qa.source.startswith("KG/"):
+            continue
+        norm = pipeline.normalize_question(qa.question)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        ep_key = pipeline.episode_key_from_id(qa.scene_ids[0]) if qa.scene_ids else ""
+        items.append(
+            {
+                "question": qa.question,
+                "episode": ep_key or "Other",
+                "source": qa.source.removeprefix("KG/"),
+                "scene_ids": list(qa.scene_ids),
+            }
+        )
+    return {"count": len(items), "questions": items}
+
+
+def _select_chronological_frames(
+    kb: pipeline.DramaQAKnowledgeBase,
+    question: str,
+    *,
+    top_scenes: int,
+    max_images: int,
+    explicit_ids: list[str] | None = None,
+) -> tuple[list[pipeline.SceneRecord], str, list[tuple[str, Path]], pipeline.QASample | None]:
+    records, retrieval_method = kb.retrieve(
+        question,
+        top_k=top_scenes,
+        explicit_scene_ids=explicit_ids,
+    )
+    if not records:
+        raise RuntimeError(
+            "No relevant scene was found. Enter a scene ID in Advanced options."
+        )
+    # Sort retrieved scenes chronologically so sampled frames always follow time order.
+    records = sorted(
+        records, key=lambda rec: pipeline.natural_sort_key(Path(rec.scene_id))
+    )
+    matched_qa = kb.find_exact_qa(question)
+    shot_ranges: dict[str, tuple[int, int]] = {}
+    if matched_qa and matched_qa.shot_range:
+        for scene_id in matched_qa.scene_ids:
+            shot_ranges[scene_id] = matched_qa.shot_range
+    images = pipeline.representative_frames(
+        get_image_root(),
+        records,
+        max_images=max_images,
+        shot_ranges=shot_ranges,
+    )
+    return records, retrieval_method, images, matched_qa
+
+
+@app.get("/api/preview")
+def preview_question_frames(
+    question: str,
+    top_scenes: int = 2,
+    max_images: int = 16,
+    vid: str | None = None,
+) -> dict[str, Any]:
+    cleaned_q = " ".join(question.strip().split())
+    if not cleaned_q:
+        raise HTTPException(status_code=422, detail="Question cannot be empty.")
+    explicit_ids = (
+        [item.strip() for item in vid.split(",") if item.strip()]
+        if vid
+        else None
+    )
+    try:
+        kb = get_knowledge_base()
+        image_root = get_image_root().resolve()
+        records, retrieval_method, images, _ = _select_chronological_frames(
+            kb,
+            cleaned_q,
+            top_scenes=max(1, min(10, top_scenes)),
+            max_images=max(0, min(16, max_images)),
+            explicit_ids=explicit_ids,
+        )
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    import urllib.parse
+
+    preview_images: list[dict[str, Any]] = []
+    for idx, (scene_id, path) in enumerate(images, start=1):
+        try:
+            rel = path.resolve().relative_to(image_root).as_posix()
+        except ValueError:
+            continue
+        preview_images.append(
+            {
+                "order": idx,
+                "scene_id": scene_id,
+                "shot_id": path.parent.name,
+                "frame_name": path.name,
+                "url": f"/api/frame?rel={urllib.parse.quote(rel)}",
+            }
+        )
+    return {
+        "question": cleaned_q,
+        "retrieval_method": retrieval_method,
+        "scene_ids": [rec.scene_id for rec in records],
+        "images": preview_images,
+    }
+
+
+@app.get("/api/frame")
+def serve_preview_frame(rel: str) -> FileResponse:
+    image_root = get_image_root().resolve()
+    target = (image_root / rel).resolve()
+    if not target.is_relative_to(image_root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Frame not found.")
+    return FileResponse(target)
+
+
 @app.post("/api/sessions")
 def create_session(request: CreateSessionRequest) -> dict[str, Any]:
     question = " ".join(request.question.strip().split())
-    configure_model_limits(
-        request.gpu_ids,
-        request.max_gpu_memory_gib,
-        request.max_cpu_memory_gib,
-        request.gpu_idle_timeout_minutes,
-    )
+    if not VLLM_BASE_URL:
+        configure_model_limits(
+            request.gpu_ids,
+            request.max_gpu_memory_gib,
+            request.max_cpu_memory_gib,
+            request.gpu_idle_timeout_minutes,
+        )
     if request.min_subquestions > request.max_subquestions:
         raise HTTPException(
             status_code=422,
@@ -627,26 +787,12 @@ def create_session(request: CreateSessionRequest) -> dict[str, Any]:
     )
     try:
         kb = get_knowledge_base()
-        records, retrieval_method = kb.retrieve(
+        records, retrieval_method, images, matched_qa = _select_chronological_frames(
+            kb,
             question,
-            top_k=request.top_scenes,
-            explicit_scene_ids=explicit_ids,
-        )
-        if not records:
-            raise RuntimeError(
-                "No relevant scene was found. Enter a scene ID in Advanced options."
-            )
-
-        matched_qa = kb.find_exact_qa(question)
-        shot_ranges: dict[str, tuple[int, int]] = {}
-        if matched_qa and matched_qa.shot_range:
-            for scene_id in matched_qa.scene_ids:
-                shot_ranges[scene_id] = matched_qa.shot_range
-        images = pipeline.representative_frames(
-            get_image_root(),
-            records,
+            top_scenes=request.top_scenes,
             max_images=request.max_images,
-            shot_ranges=shot_ranges,
+            explicit_ids=explicit_ids,
         )
         selected_shot_ids = {
             f"{'_'.join(scene_id.split('_')[:2])}_{path.parent.name}"
@@ -687,6 +833,7 @@ def create_session(request: CreateSessionRequest) -> dict[str, Any]:
         entity_genders=dict(kb.entity_genders),
         prior_kg_questions=prior_kg_questions,
         added_relations=list(prior_knowledge.get("added_relations", [])),
+        existing_kg_relations=list(prior_knowledge.get("existing_kg_relations", [])),
         same_question_in_kg=bool(
             prior_knowledge.get("same_question_already_in_kg")
         ),

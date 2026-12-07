@@ -30,7 +30,7 @@
         var(--paper);
       font-family: Inter, Pretendard, "Noto Sans KR", ui-sans-serif, system-ui, sans-serif;
     }
-    button, textarea, input { font: inherit; }
+    button, select, input { font: inherit; }
     button { cursor: pointer; }
     .shell { width: min(1480px, calc(100% - 36px)); margin: 0 auto; padding: 30px 0 64px; }
     header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; margin-bottom: 26px; }
@@ -48,12 +48,23 @@
     .composer { padding: 22px; margin-bottom: 18px; }
     .composer-row { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: end; }
     label { font-size: 13px; font-weight: 800; display: block; margin: 0 0 8px; }
-    textarea, input {
+    select, input {
       width: 100%; border: 1px solid var(--line); border-radius: 14px; background: #fffefa;
       color: var(--ink); padding: 13px 14px; outline: none; transition: border-color .15s, box-shadow .15s;
     }
-    textarea { min-height: 90px; resize: vertical; line-height: 1.52; }
-    textarea:focus, input:focus { border-color: var(--green-2); box-shadow: 0 0 0 4px rgba(40,122,93,.11); }
+    select:focus, input:focus { border-color: var(--green-2); box-shadow: 0 0 0 4px rgba(40,122,93,.11); }
+    .question-preview {
+      margin-top: 10px; padding: 12px 14px; border-radius: 14px;
+      border: 1px solid var(--line); background: #f9f7ef;
+      font-size: 14px; line-height: 1.52; color: var(--ink);
+    }
+    .question-meta { margin-top: 6px; font-size: 11px; color: var(--muted); font-weight: 700; }
+    .episode-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .ep-tab {
+      border: 1px solid var(--line); background: #fffefa; color: var(--muted);
+      border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 800;
+    }
+    .ep-tab.active { background: var(--green); border-color: var(--green); color: white; }
     .primary { border: 0; border-radius: 14px; background: var(--green); color: white; font-weight: 800; padding: 16px 22px; min-height: 52px; box-shadow: 0 9px 22px rgba(23,79,61,.20); }
     .primary:hover { background: #0f4433; transform: translateY(-1px); }
     .composer-buttons { display:flex; gap:9px; align-items:stretch; }
@@ -82,11 +93,11 @@
     .stage-name { margin-top: 5px; font-weight: 850; font-size: 14px; }
     .stage-state { margin-top: 3px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    .workspace { display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(310px, .78fr); gap: 18px; align-items: start; }
+    .workspace { display: grid; grid-template-columns: 1fr; gap: 18px; align-items: start; }
     .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 19px 21px 14px; border-bottom: 1px solid var(--line); }
     .panel-head h2 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
     .badge { border-radius: 999px; padding: 6px 9px; background: #edf0e8; color: var(--muted); font-size: 11px; font-weight: 800; }
-    .chat-card { min-height: 590px; display: flex; flex-direction: column; overflow: hidden; }
+    .chat-card { min-height: 500px; display: flex; flex-direction: column; overflow: hidden; }
     .chat { flex: 1; padding: 24px; overflow: auto; max-height: 690px; }
     .empty { min-height: 380px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 30px; }
     .empty-icon { margin: 0 auto 14px; width: 58px; height: 58px; display: grid; place-items: center; border-radius: 20px; background: #eaf3d7; color: var(--green); font-size: 24px; }
@@ -110,17 +121,15 @@
     .spinner { width: 17px; height: 17px; border: 2px solid #ccd2ca; border-top-color: var(--green-2); border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    .evidence-card { overflow: hidden; }
-    .evidence-body { padding: 18px; max-height: 704px; overflow: auto; }
-    .meta-row { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 16px; }
-    .scene { padding: 6px 9px; border-radius: 9px; background: #edf4e1; color: var(--green); font-size: 11px; font-weight: 850; }
-    .frames { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
-    .frame { position: relative; border-radius: 12px; overflow: hidden; background: #dfe3db; aspect-ratio: 16/10; }
+    .evidence-card { overflow: hidden; margin-bottom: 18px; }
+    .evidence-body { padding: 16px 18px; }
+    .meta-row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    .scene { padding: 5px 9px; border-radius: 9px; background: #edf4e1; color: var(--green); font-size: 11px; font-weight: 850; }
+    .filmstrip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity; }
+    .frame { position: relative; flex: 0 0 210px; margin: 0; border-radius: 12px; overflow: hidden; background: #dfe3db; aspect-ratio: 16/10; border: 1px solid var(--line); scroll-snap-align: start; }
     .frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .frame span { position: absolute; left: 7px; bottom: 7px; color: white; background: rgba(12,23,17,.72); padding: 4px 6px; border-radius: 6px; font-size: 9px; }
-    .context-details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 13px; }
-    .context-details summary { cursor: pointer; color: var(--green-2); font-size: 12px; font-weight: 850; }
-    pre { margin: 11px 0 0; padding: 13px; border-radius: 12px; background: #17211b; color: #dce9de; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 340px; overflow: auto; }
+    .frame .order-tag { position: absolute; left: 7px; top: 7px; color: white; background: var(--green); padding: 3px 7px; border-radius: 999px; font-size: 10px; font-weight: 900; }
+    .frame .shot-tag { position: absolute; left: 7px; bottom: 7px; color: white; background: rgba(12,23,17,.76); padding: 3px 6px; border-radius: 6px; font-size: 9px; }
 
     .expansion { margin-top: 18px; overflow: hidden; }
     .expansion-body { padding: 20px; }
@@ -175,30 +184,47 @@
     <form id="composer" class="composer card">
       <div class="composer-row">
         <div>
-          <label for="question">Original question</label>
-          <textarea id="question" required maxlength="4000" placeholder="DramaQA 질문을 입력하세요"></textarea>
+          <label for="question">DramaQA question selector</label>
+          <select id="question" required>
+            <option value="">질문 목록을 불러오는 중...</option>
+          </select>
+          <div id="questionPreview" class="question-preview">
+            <div id="questionPreviewText">질문을 선택해 주세요.</div>
+            <div id="questionPreviewMeta" class="question-meta"></div>
+          </div>
         </div>
         <div class="composer-buttons"><button id="startButton" class="primary" type="submit">대화 시작</button><button id="stopButton" class="danger hidden" type="button">강제 종료</button></div>
       </div>
       <div class="tools">
-        <button id="sampleButton" class="text-button" type="button">예시 질문 불러오기</button>
+        <div id="episodeTabs" class="episode-tabs">
+          <button class="ep-tab active" type="button" data-ep="ALL">전체</button>
+          <button class="ep-tab" type="button" data-ep="AnotherMissOh16">Ep 16</button>
+          <button class="ep-tab" type="button" data-ep="AnotherMissOh17">Ep 17</button>
+          <button class="ep-tab" type="button" data-ep="AnotherMissOh18">Ep 18</button>
+        </div>
+        <button id="sampleButton" class="text-button" type="button">랜덤 질문 선택</button>
         <details class="advanced">
           <summary>Advanced options</summary>
           <div class="advanced-grid">
             <div><label for="vid">Scene ID (optional)</label><input id="vid" placeholder="AnotherMissOh16_005_0000"></div>
             <div><label for="topScenes">Top scenes</label><input id="topScenes" type="number" min="1" max="10" value="2"></div>
-            <div><label for="maxImages">Max images</label><input id="maxImages" type="number" min="0" max="12" value="4"></div>
-            <div><label for="minQuestions">Min questions</label><input id="minQuestions" type="number" min="0" max="10" value="1"></div>
+            <div><label for="maxImages">Max images</label><input id="maxImages" type="number" min="0" max="16" value="16"></div>
+            <div><label for="minQuestions">Min questions</label><input id="minQuestions" type="number" min="0" max="10" value="0"></div>
             <div><label for="maxQuestions">Max questions</label><input id="maxQuestions" type="number" min="1" max="10" value="5"></div>
-            <div><label for="gpuIds">GPU IDs</label><input id="gpuIds" placeholder="0 or 0,1"></div>
-            <div><label for="maxGpuMemory">Max VRAM / GPU (GiB)</label><input id="maxGpuMemory" type="number" min="1" max="1024" step="0.5" placeholder="e.g. 22"></div>
-            <div><label for="maxCpuMemory">CPU offload RAM (GiB)</label><input id="maxCpuMemory" type="number" min="1" max="4096" step="1" placeholder="e.g. 64"></div>
-            <div><label for="gpuIdleTimeout">Auto unload idle (min)</label><input id="gpuIdleTimeout" type="number" min="0" max="1440" step="0.5" value="10" title="0 disables automatic unload"></div>
+            <div class="tf-only"><label for="gpuIds">GPU IDs</label><input id="gpuIds" placeholder="0 or 0,1"></div>
+            <div class="tf-only"><label for="maxGpuMemory">Max VRAM / GPU (GiB)</label><input id="maxGpuMemory" type="number" min="1" max="1024" step="0.5" placeholder="e.g. 22"></div>
+            <div class="tf-only"><label for="maxCpuMemory">CPU offload RAM (GiB)</label><input id="maxCpuMemory" type="number" min="1" max="4096" step="1" placeholder="e.g. 64"></div>
+            <div class="tf-only"><label for="gpuIdleTimeout">Auto unload idle (min)</label><input id="gpuIdleTimeout" type="number" min="0" max="1440" step="0.5" value="10" title="0 disables automatic unload"></div>
             <div class="gpu-note"><div id="gpuInventory">GPU 목록 확인 중...</div><div id="gpuLockHint">빈 값은 서버에서 보이는 모든 GPU와 자동 메모리 배치를 사용합니다.</div></div>
           </div>
         </details>
       </div>
     </form>
+
+    <section class="evidence-card card">
+      <div class="panel-head"><h2>Scene frames (시간순)</h2><span id="retrievalBadge" class="badge">대기</span></div>
+      <div id="evidence" class="evidence-body"><div class="expansion-empty" style="padding: 16px 10px;">질문을 선택하면 시간 순서대로 대표 프레임이 여기에 표시됩니다.</div></div>
+    </section>
 
     <section id="pipeline" class="pipeline" aria-label="pipeline progress"></section>
 
@@ -206,15 +232,10 @@
       <section class="chat-card card">
         <div class="panel-head"><h2>Dialogue</h2><span id="turnBadge" class="badge">준비</span></div>
         <div id="chat" class="chat">
-          <div class="empty"><div><div class="empty-icon">Q</div><strong>질문을 입력하면 대화가 여기에 표시됩니다.</strong><br><small>Sub-question은 항상 yes/no 형식입니다.</small></div></div>
+          <div class="empty"><div><div class="empty-icon">Q</div><strong>위 목록에서 DramaQA 질문을 선택해 대화를 시작하세요.</strong><br><small>KG에 없는 정보가 필요할 때만 yes/no sub-question을 묻습니다.</small></div></div>
         </div>
         <div id="chatActions" class="chat-actions"><span class="waiting">대화를 시작해 주세요.</span></div>
       </section>
-
-      <aside class="evidence-card card">
-        <div class="panel-head"><h2>Retrieved evidence</h2><span id="retrievalBadge" class="badge">대기</span></div>
-        <div id="evidence" class="evidence-body"><div class="expansion-empty">선택된 scene, 대표 프레임, compact KG가 표시됩니다.</div></div>
-      </aside>
     </main>
 
     <section class="expansion card">
@@ -297,13 +318,29 @@
     }
     function renderEvidence(data) {
       const scenes = (data.scene_ids || []).map((id) => `<span class="scene">${escapeHTML(id)}</span>`).join("");
-      const frames = (data.images || []).map((item) => `<figure class="frame"><img loading="lazy" src="${escapeHTML(item.url)}" alt="${escapeHTML(item.scene_id)} frame"><span>${escapeHTML(item.scene_id)}</span></figure>`).join("");
-      const context = escapeHTML(JSON.stringify(data.kg_context ?? {}, null, 2));
-      $("#evidence").innerHTML = `<div class="meta-row">${scenes || '<span class="scene">No scene</span>'}</div>${frames ? `<div class="frames">${frames}</div>` : '<div class="expansion-empty">대표 프레임을 찾지 못했습니다.</div>'}<details class="context-details"><summary>Compact KG context 보기</summary><pre>${context}</pre></details>`;
-      $("#retrievalBadge").textContent = data.retrieval_method || "retrieved";
+      const images = data.images || [];
+      const frames = images.map((item, idx) => {
+        const order = item.order ?? (idx + 1);
+        const shotLabel = item.shot_id ? `${item.scene_id} · shot ${item.shot_id}` : item.scene_id;
+        return `<figure class="frame"><img loading="lazy" src="${escapeHTML(item.url)}" alt="Frame ${order} (${escapeHTML(shotLabel)})"><span class="order-tag">#${order}</span><span class="shot-tag">${escapeHTML(shotLabel)}</span></figure>`;
+      }).join("");
+      $("#evidence").innerHTML = `<div class="meta-row">${scenes || '<span class="scene">No scene</span>'}<span class="badge">${images.length} frames · 시간순</span></div>${frames ? `<div class="filmstrip">${frames}</div>` : '<div class="expansion-empty" style="padding:14px 10px;">대표 프레임을 찾지 못했습니다.</div>'}`;
+      $("#retrievalBadge").textContent = data.retrieval_method || "preview";
     }
     function updateModel(data) {
       const config = data.model_config || {};
+      const isVllm = config.backend === "vllm";
+      document.querySelectorAll(".tf-only").forEach((el) => el.classList.toggle("hidden", isVllm));
+      if (isVllm) {
+        const stateText = config.vllm_ready ? "ready" : "server offline";
+        $("#modelName").textContent = `vLLM · ${data.model} · ${stateText}`;
+        $("#modelDot").classList.toggle("live", Boolean(config.vllm_ready));
+        $("#unloadButton").classList.add("hidden");
+        $("#gpuLockHint").innerHTML = config.vllm_ready
+          ? `vLLM 서버(<strong>${escapeHTML(config.vllm_url)}</strong>)에 연결되어 고속 추론 중입니다.`
+          : `<span class="locked">vLLM 서버(${escapeHTML(config.vllm_url)})에 연결되지 않았습니다. 먼저 ./run_vllm.sh를 실행하세요.</span>`;
+        return;
+      }
       const gpuLabel = config.gpu_ids === "" ? "no GPU" : config.gpu_ids ? `GPU ${config.gpu_ids}` : "all GPUs";
       const memoryLabel = config.max_gpu_memory_gib ? ` · ${config.max_gpu_memory_gib} GiB/GPU` : "";
       const idleLabel = config.gpu_idle_timeout_minutes > 0 ? ` · auto unload ${config.gpu_idle_timeout_minutes}m` : " · auto unload off";
@@ -340,8 +377,12 @@
         return `<div class="relation"><span class="status">${escapeHTML(item.status)}</span>${quad}</div>`;
       }).join("");
       const outputs = data.kg_expansion_outputs || {};
-      const links = [["Visualization", outputs.visualization], ["Expanded KG", outputs.expanded_kg], ["Expansion log", outputs.expansion_log], ["Transcript CSV", outputs.transcript_csv], ["Type map", outputs.type_subtype_map]].filter(([, url]) => url).map(([name, url]) => `<a href="${escapeHTML(url)}" target="_blank" rel="noopener">${name} ↗</a>`).join("");
-      $("#expansionBody").innerHTML = `<div class="result-summary">${summary}</div><div class="relation-grid">${relations}</div><div class="output-links">${links}</div>${outputs.visualization ? `<iframe class="graph" src="${escapeHTML(outputs.visualization)}" title="Expanded KG visualization"></iframe>` : ""}`;
+      const epParam = (data.scene_ids && data.scene_ids[0]) ? String(data.scene_ids[0]).split("_")[0] : "";
+      const vizUrl = outputs.visualization
+        ? `${outputs.visualization}${outputs.visualization.includes("?") ? "&" : "?"}episode=${encodeURIComponent(epParam)}`
+        : "";
+      const links = [["Visualization", vizUrl], ["Expanded KG", outputs.expanded_kg], ["Expansion log", outputs.expansion_log], ["Transcript CSV", outputs.transcript_csv], ["Type map", outputs.type_subtype_map]].filter(([, url]) => url).map(([name, url]) => `<a href="${escapeHTML(url)}" target="_blank" rel="noopener">${name} ↗</a>`).join("");
+      $("#expansionBody").innerHTML = `<div class="result-summary">${summary}</div><div class="relation-grid">${relations}</div><div class="output-links">${links}</div>${vizUrl ? `<iframe class="graph" src="${escapeHTML(vizUrl)}" title="Expanded KG visualization"></iframe>` : ""}`;
     }
     function updateStopButton() {
       const button = $("#stopButton");
@@ -386,7 +427,9 @@
       session = null; resetStages(); setBusy(true);
       $("#chat").innerHTML = '<div class="empty"><div><div class="spinner" style="margin:0 auto 14px"></div>관련 scene과 KG를 검색하는 중...</div></div>';
       waiting("Evidence retrieval 중...");
-      $("#expansionBody").innerHTML = `<div class="expansion-empty" style="padding: 8px 10px 14px;">최종 답변 이후 자동 실행됩니다.</div><iframe class="graph" src="/output/visualization/expanded_kg.html?v=${Date.now()}" title="Current KG visualization"></iframe>`;
+      const curQ = allQuestions.find((item) => item.question === $("#question").value);
+      const curEp = curQ?.episode || "";
+      $("#expansionBody").innerHTML = `<div class="expansion-empty" style="padding: 8px 10px 14px;">최종 답변 이후 자동 실행됩니다.</div><iframe class="graph" src="/output/visualization/expanded_kg.html?episode=${encodeURIComponent(curEp)}&v=${Date.now()}" title="Current KG visualization"></iframe>`;
       $("#expansionBadge").textContent = "대기";
       setStage("retrieval", "working", "scene · image · compact KG 검색 중");
       try {
@@ -543,18 +586,120 @@
       $("#" + id).addEventListener("input", (event) => event.target.dataset.touched = "1")
     );
 
+    let allQuestions = [];
+    let selectedEpisode = "ALL";
+
+    function filteredQuestions() {
+      return selectedEpisode === "ALL"
+        ? allQuestions
+        : allQuestions.filter((item) => item.episode === selectedEpisode);
+    }
+    let previewSeq = 0;
+    async function loadFramePreview() {
+      const q = $("#question").value;
+      if (!q) return;
+      const mySeq = ++previewSeq;
+      $("#retrievalBadge").textContent = "프레임 불러오는 중...";
+      const params = new URLSearchParams({
+        question: q,
+        top_scenes: String(Number($("#topScenes").value) || 2),
+        max_images: String(Number($("#maxImages").value) || 16),
+      });
+      const vid = $("#vid").value.trim();
+      if (vid) params.set("vid", vid);
+      try {
+        const data = await api(`/api/preview?${params.toString()}`);
+        if (mySeq !== previewSeq) return;
+        renderEvidence(data);
+      } catch (error) {
+        if (mySeq !== previewSeq) return;
+        $("#retrievalBadge").textContent = "오류";
+        $("#evidence").innerHTML = `<div class="error-box">${escapeHTML(error.message)}</div>`;
+      }
+    }
+
+    function updateQuestionPreview() {
+      const select = $("#question");
+      const current = allQuestions.find((item) => item.question === select.value);
+      if (!current) {
+        $("#questionPreviewText").textContent = "질문을 선택해 주세요.";
+        $("#questionPreviewMeta").textContent = "";
+        return;
+      }
+      $("#questionPreviewText").textContent = current.question;
+      const epShort = current.episode.replace("AnotherMissOh", "Ep ");
+      const scenes = (current.scene_ids || []).join(", ");
+      $("#questionPreviewMeta").textContent = `${epShort} · ${current.source}${scenes ? ` · ${scenes}` : ""}`;
+      loadFramePreview();
+      if (!session || session.status !== "expanded") {
+        const graphFrame = document.querySelector("#expansionBody iframe.graph");
+        if (graphFrame) {
+          graphFrame.src = `/output/visualization/expanded_kg.html?episode=${encodeURIComponent(current.episode)}&v=${Date.now()}`;
+        }
+      }
+    }
+    function populateQuestionSelect(preferredQuestion = null) {
+      const list = filteredQuestions();
+      const select = $("#question");
+      if (!list.length) {
+        select.innerHTML = '<option value="">선택 가능한 질문이 없습니다</option>';
+        updateQuestionPreview();
+        return;
+      }
+      select.innerHTML = list.map((item, idx) => {
+        const epShort = item.episode.replace("AnotherMissOh", "Ep");
+        const label = `[${epShort} · ${item.source}] ${item.question}`;
+        return `<option value="${escapeHTML(item.question)}">${escapeHTML(label.length > 125 ? label.slice(0, 122) + "..." : label)}</option>`;
+      }).join("");
+      if (preferredQuestion && list.some((item) => item.question === preferredQuestion)) {
+        select.value = preferredQuestion;
+      }
+      updateQuestionPreview();
+    }
+    async function loadQuestions() {
+      try {
+        const [qData, sampleData] = await Promise.all([
+          api("/api/questions"),
+          api("/api/sample").catch(() => ({ question: null })),
+        ]);
+        allQuestions = qData.questions || [];
+        populateQuestionSelect(sampleData?.question || null);
+      } catch (error) {
+        showToast("질문 목록을 불러오지 못했습니다: " + error.message);
+      }
+    }
+
+    $("#question").addEventListener("change", updateQuestionPreview);
+    ["maxImages", "topScenes", "vid"].forEach((id) =>
+      $("#" + id).addEventListener("change", loadFramePreview)
+    );
+    document.querySelectorAll(".ep-tab").forEach((button) => {
+      button.addEventListener("click", () => {
+        selectedEpisode = button.dataset.ep;
+        document.querySelectorAll(".ep-tab").forEach((b) => b.classList.toggle("active", b === button));
+        populateQuestionSelect();
+      });
+    });
+
     $("#composer").addEventListener("submit", startDialogue);
     $("#stopButton").addEventListener("click", stopDialogue);
     $("#unloadButton").addEventListener("click", unloadModelFromGpu);
-    $("#sampleButton").addEventListener("click", async () => {
-      try { const data = await api("/api/sample"); $("#question").value = data.question; $("#question").focus(); } catch (error) { showToast(error.message); }
+    $("#sampleButton").addEventListener("click", () => {
+      const list = filteredQuestions();
+      if (!list.length) return;
+      const cur = $("#question").value;
+      const pool = list.length > 1 ? list.filter((item) => item.question !== cur) : list;
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+      $("#question").value = picked.question;
+      updateQuestionPreview();
     });
     document.addEventListener("keydown", (event) => {
-      if (!session || session.status !== "awaiting_answer" || busy || ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if (!session || session.status !== "awaiting_answer" || busy || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
       if (event.key.toLowerCase() === "y") submitAnswer("Yes");
       if (event.key.toLowerCase() === "n") submitAnswer("No");
     });
     renderStages();
+    loadQuestions();
     api("/api/health").then((data) => updateModel(data)).catch(() => {});
     loadGpuInventory();
     setInterval(() => api("/api/health").then((data) => updateModel(data)).catch(() => {}), 10000);
